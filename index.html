@@ -1,0 +1,149 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>CleanCampus | Smart cleaning management</title>
+<style>
+*{box-sizing:border-box}
+body{margin:0;font:1rem/1.5 system-ui,sans-serif;background:#f4f8f3;color:#17332a}
+header{background:#14532d;color:#fff;padding:1rem;text-align:center}
+h1{margin:0}
+main{max-width:40rem;margin:auto;padding:1rem}
+label{display:block;margin:.7rem 0;font-weight:600}
+input,select,textarea{display:block;width:100%;padding:.6rem;font:inherit;border:1px solid #8a9;border-radius:6px}
+button{margin:.2rem;padding:.55rem 1rem;font:inherit;color:#fff;background:#15803d;border:0;border-radius:6px;cursor:pointer}
+:focus-visible{outline:3px solid #f59e0b}
+article{background:#fff;border-left:6px solid #15803d;padding:.7rem;margin:.7rem 0}
+article.High,article.due{border-color:#dc2626}
+[hidden]{display:none!important}
+</style>
+</head>
+<body>
+<header><h1>CleanCampus</h1>Report, clean and verify<br><button id="tabUser">Report an issue</button><button id="tabStaff">Supervisor</button></header>
+<main>
+<section id="user">
+<form id="report">
+<label>Location<select name="area"></select></label>
+<label>Problem<select name="type"><option>Garbage overflow</option><option>Dirty washroom</option><option>Water or liquid spill</option><option>Dusty room</option><option>Other</option></select></label>
+<label>Details<textarea name="note" maxlength="200"></textarea></label>
+<button>Send report</button> <p id="msg" role="status"></p>
+</form>
+<h2>Recent reports</h2><div id="mine"></div>
+</section>
+<section id="staff" hidden>
+<form id="login"><label>Access code<input type="password" name="code" required></label><button>Log in</button><p id="err" role="alert"></p></form>
+<div id="panel" hidden>
+<p id="stats"></p><button id="csv">Download CSV</button><button id="logout">Log out</button>
+<h2>Complaints</h2><div id="tickets"></div>
+<h2>Routine cleaning</h2><div id="areas"></div>
+</div>
+</section>
+</main>
+<script>
+const AREAS = { 'Block A washroom': 4, 'Block B washroom': 4, 'Canteen': 3, 'Library': 24, 'Classroom block': 24, 'Laboratory': 24 }; // hours between cleanings
+const HASH = '7676aaafb027c825bd9abab78b234070e702752f625b752e55e55b48e607e358';
+const NEXT = { Open: 'Assigned', Assigned: 'Cleaned', Cleaned: 'Verified' };
+
+// Logic
+function addReport(db, area, type, note, now) {
+  const same = db.tickets.find(t => t.area === area && t.type === type && t.status !== 'Verified' && t.status !== 'Cleaned');
+  if (same) { same.count++; same.priority = 'High'; return same; } // merge repeats
+  const priority = /washroom|spill/i.test(type) ? 'High' : 'Normal';
+  const t = { id: db.tickets.length + 1, area, type, note, priority, status: 'Open', cleaner: '', count: 1, time: now };
+  db.tickets.push(t);
+  return t;
+}
+function advance(t, cleaner) {
+  if (t.status === 'Open') { if (!cleaner.trim()) return false; t.cleaner = cleaner.trim(); }
+  if (!NEXT[t.status]) return false;
+  t.status = NEXT[t.status];
+  return true;
+}
+const isDue = (last, hours, now) => !last || now - last >= hours * 3600000;
+const csvCell = v => '"' + String(v).replace(/^[=+\-@]/, "'$&").replace(/"/g, '""') + '"';
+if (typeof module !== 'undefined') module.exports = { addReport, advance, isDue, csvCell };
+
+// Screen
+if (typeof document !== 'undefined') {
+  const $ = s => document.querySelector(s);
+  const load = () => {
+    try { const d = JSON.parse(localStorage.getItem('cc_db')); if (d && d.tickets && d.done) return d; } catch {}
+    return { tickets: [], done: {} };
+  };
+  const save = d => { localStorage.setItem('cc_db', JSON.stringify(d)); render(); };
+  const el = (tag, text = '') => Object.assign(document.createElement(tag), { textContent: text });
+  const button = (text, fn) => Object.assign(el('button', text), { onclick: fn });
+  Object.keys(AREAS).forEach(a => $('[name=area]').add(new Option(a)));
+  const fromLink = new URLSearchParams(location.search).get('area'); // for QR codes
+  if (AREAS[fromLink]) $('[name=area]').value = fromLink;
+
+  function card(t, staff) {
+    const c = el('article');
+    c.className = t.priority;
+    c.append(el('b', `#${t.id} ${t.area}: ${t.type}`),
+      el('div', `${t.status} | ${t.priority} priority | reports: ${t.count} | ${new Date(t.time).toLocaleString()}`),
+      el('div', t.note));
+    if (t.cleaner) c.append(el('div', 'Cleaner: ' + t.cleaner));
+    if (staff && NEXT[t.status]) {
+      const name = el('input');
+      name.placeholder = 'Cleaner name';
+      name.setAttribute('aria-label', 'Cleaner name');
+      if (t.status === 'Open') c.append(name);
+      c.append(button('Mark ' + NEXT[t.status].toLowerCase(), () => {
+        const d = load();
+        if (advance(d.tickets.find(x => x.id === t.id), name.value)) save(d); else name.focus();
+      }));
+    }
+    return c;
+  }
+  function render() {
+    const d = load(), all = [...d.tickets].reverse();
+    const staff = sessionStorage.getItem('cc_staff') === 'yes';
+    $('#login').hidden = staff;
+    $('#panel').hidden = !staff;
+    $('#mine').replaceChildren(...all.slice(0, 5).map(t => card(t, false)));
+    if (!staff) return;
+    $('#stats').textContent = ['Open', 'Assigned', 'Cleaned', 'Verified'].map(s => `${s}: ${all.filter(t => t.status === s).length}`).join(' | ');
+    all.sort((a, b) => (a.status === 'Verified') - (b.status === 'Verified') || (b.priority === 'High') - (a.priority === 'High'));
+    $('#tickets').replaceChildren(...all.map(t => card(t, true)));
+    $('#areas').replaceChildren(...Object.entries(AREAS).map(([a, h]) => {
+      const due = isDue(d.done[a], h, Date.now()), c = el('article');
+      c.className = due ? 'due' : '';
+      c.append(el('b', a), el('div', `Every ${h} h | ${due ? 'Due now' : 'Done'} | Last: ${d.done[a] ? new Date(d.done[a]).toLocaleString() : 'not recorded'}`),
+        button('Mark cleaned', () => { const x = load(); x.done[a] = Date.now(); save(x); }));
+      return c;
+    }));
+  }
+  $('#report').onsubmit = e => {
+    e.preventDefault();
+    const f = e.target.elements, d = load();
+    const t = addReport(d, f.area.value, f.type.value, f.note.value.trim(), Date.now());
+    f.note.value = '';
+    $('#msg').textContent = 'Report #' + t.id + ' recorded.';
+    save(d);
+  };
+  $('#login').onsubmit = async e => {
+    e.preventDefault();
+    const bytes = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(e.target.elements.code.value));
+    const ok = [...new Uint8Array(bytes)].map(b => b.toString(16).padStart(2, '0')).join('') === HASH;
+    e.target.reset();
+    $('#err').textContent = ok ? '' : 'Wrong access code.';
+    if (ok) sessionStorage.setItem('cc_staff', 'yes');
+    render();
+  };
+  $('#csv').onclick = () => {
+    const keys = ['id', 'area', 'type', 'note', 'priority', 'status', 'cleaner', 'count', 'time'];
+    const rows = load().tickets.map(t => keys.map(k => csvCell(k === 'time' ? new Date(t[k]).toISOString() : t[k])).join(','));
+    const link = Object.assign(el('a'), { href: URL.createObjectURL(new Blob([[keys.join(','), ...rows].join('\n')])), download: 'complaints.csv' });
+    link.click();
+  };
+  $('#logout').onclick = () => { sessionStorage.removeItem('cc_staff'); render(); };
+  const show = id => ['user', 'staff'].forEach(s => $('#' + s).hidden = s !== id);
+  $('#tabUser').onclick = () => show('user');
+  $('#tabStaff').onclick = () => show('staff');
+  window.addEventListener('storage', render);
+  render();
+}
+</script>
+</body>
+</html>
